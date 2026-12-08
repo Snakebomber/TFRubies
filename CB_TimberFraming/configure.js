@@ -60,6 +60,9 @@ document.onreadystatechange = function () {
     ci = document.getElementById('min_extra_timber_length');
     ci.value = data.min_extra_timber_length;
 
+    ci = document.getElementById('round_up_to_nearest');  // custom: Houtstaat (Excel)
+    ci.value = data.round_up_to_nearest;
+
     if (data.qty == true){
       ci = document.getElementById('qtyY');
       ci.checked = true;
@@ -174,6 +177,9 @@ function save_data() {
 
   ci = document.getElementById('min_extra_timber_length');
   data.min_extra_timber_length = ci.value;
+
+  ci = document.getElementById('round_up_to_nearest');  // custom: Houtstaat (Excel)
+  data.round_up_to_nearest = ci.value;
 
   ci = document.getElementById('qtyY');
   data.qty = ci.checked;

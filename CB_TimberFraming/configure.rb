@@ -28,6 +28,7 @@ module CB_TF
         metric: Sketchup.read_default("TF", "metric", false),
         roll: Sketchup.read_default("TF", "roll", false),
         min_extra_timber_length: Sketchup.read_default("TF", "min_extra_timber_length", "24"),
+        round_up_to_nearest: Sketchup.read_default("TF", "round_up_to_nearest", 25), # custom: Houtstaat (Excel)
         qty: Sketchup.read_default("TF", "qty", true),
         sq_x_pos: Sketchup.read_default("TF", "sq_x_pos", "16.5").to_f,
         sq_y_pos: Sketchup.read_default("TF", "sq_y_pos", "1.125").to_f,
@@ -63,6 +64,7 @@ module CB_TF
       data["roll"] ? Sketchup.write_default("TF", "roll", 1) : Sketchup.write_default("TF", "roll", 0)
       Sketchup.write_default("TF", "side_spacing", data["side_spacing"].to_i )
       Sketchup.write_default("TF", "min_extra_timber_length", data["min_extra_timber_length"].to_i )
+      Sketchup.write_default("TF", "round_up_to_nearest", data["round_up_to_nearest"].to_i ) # custom: Houtstaat (Excel)
       data["qty"] ? Sketchup.write_default("TF", "qty", 1) : Sketchup.write_default("TF", "qty", 0)
       Sketchup.write_default("TF", "sq_x_pos", data["sq_x_pos"])
       Sketchup.write_default("TF", "sq_y_pos", data["sq_y_pos"])
