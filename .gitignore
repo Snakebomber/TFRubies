@@ -2,3 +2,8 @@
 *.rbz
 *.rbz
 CB_TimberFraming/style_demo.rb
+
+# Company-private Excel templates (contain prices): keep local, never commit
+CB_TimberFraming/*.xls
+CB_TimberFraming/*.xlsm
+CB_TimberFraming/*.xlsx
