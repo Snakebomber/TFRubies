@@ -1,70 +1,185 @@
 # encoding: UTF-8
 #
-# houtstaat.rb - Excel timber list ("houtstaat") based on a pivot template.
+# houtstaat.rb - Excel timber list ("houtstaat") written directly as .xlsx
 #
 # Custom addition, not part of Clark Bremer's TF Extensions. It lives in its own
 # file so that upstream updates can be merged with (almost) no conflicts.
 #
-# * Lists every visible timber individually with its tag (layer), size and length.
-# * Copies the pivot template (pivot.xlsm if present, otherwise pivot.xls) to the
-#   chosen location, fills the "Data" sheet and adds price totals.
-# * Prices come from the SketchUp file (see prices.rb) and are written to
-#   Control!C16:C18, which the formulas below refer to.
-# * The template is NOT in git (it holds company data): place pivot.xls (or
-#   pivot.xlsm) next to this file by hand. See .gitignore.
-# * Requires Microsoft Excel (Windows). The Excel content itself stays in Dutch
-#   because the template, pivot tables and macros depend on it.
+# Creates one .xlsx with four sheets, without Excel, templates or macros:
+#   Houtstaat   - grid: tags (rows) x cross-sections (columns), listing timber labels
+#   Bestelstaat - order list: per cross-section "quantity X length m"
+#   Data        - one row per visible timber (+ totals and prices)
+#   Prijzen     - the prices of this SketchUp file (see prices.rb)
+#
+# Everything that can be is a formula, so edits in Data/Prijzen flow through to
+# the other sheets. Formulas are stored in Excel's invariant (English) syntax and
+# show in the user's Excel language (SUM / SOM). Which tags and cross-sections
+# get a row/column is fixed at export time.
 require 'sketchup.rb'
-require 'fileutils'
+require 'CB_TimberFraming/xlsx_writer.rb'
 require 'CB_TimberFraming/prices.rb'
 
 module CB_TF
   module Houtstaat
-    TEMPLATES  = ['pivot.xlsm', 'pivot.xls'].freeze # first one found is used
-    DATA_SHEET = 3                                  # index of the "Data" sheet
+    F = CB_TF::Xlsx::Formula unless defined?(F)
 
-    Row = Struct.new(:name, :tag, :w, :d, :l)
+    HEADER_FILL = 'D9D9D9'.freeze
+    ORDER_FILL  = 'C2C2C2'.freeze
+    FIRST_ROW   = 5 # first timber row on the Data sheet
 
+    # Data sheet columns
+    COL = { nr: 1, label: 2, tag: 3, section: 4, length: 5, m3: 6, calc_length: 7,
+            calc_m3: 8, qty: 9, width: 10, depth: 11, name: 12, abbrev: 13 }.freeze
+
+    Row = Struct.new(:name, :tag, :w, :d, :l) unless defined?(Row) # w, d, l in mm
+
+    # Texts in the SketchUp dialogs and in the workbook.
     STRINGS = {
       'en' => {
-        menu:          'Timber list (Excel pivot)...',
-        save_title:    'Save timber list',
-        not_saved:     'Timber list not saved.',
-        no_template:   'Excel template not found (pivot.xlsm / pivot.xls) in:',
-        collecting:    'Collecting timbers: %d / %d',
-        filling:       'Filling Excel file...',
-        save_error:    "Error saving the Excel file (is it open in Excel?).\nClose Excel and export again.",
-        saved:         'Timber list saved:',
-        error:         'Error creating timber list:'
+        menu:         'Timber list (Excel)...',
+        menu_language: 'Timber list: Excel language...',
+        lang_title:   'Timber list - Excel language',
+        lang_prompt:  'Language of sheets and labels',
+        lang_auto:    'Automatic (same as SketchUp)',
+        save_title:   'Save timber list',
+        collecting:   'Measuring timbers: %d / %d',
+        writing:      'Writing Excel file...',
+        file_in_use:  "Could not write the file (is it open in Excel?).\nClose it and export again.",
+        saved:        "Timber list saved:\n%s\n\nOpen it now?",
+        no_timbers:   'No visible timbers (components) found.',
+        error:        'Error creating timber list:',
+        undo:         'Timber list',
+        sheet_grid:   'Timber list',
+        sheet_order:  'Order list',
+        sheet_data:   'Data',
+        sheet_prices: 'Prices',
+        grid_title:   'Timber list: ',
+        order_title:  'Order: ',
+        detail_list:  'detail list',
+        headers:      ['#', 'Label', 'tag', 'section', 'normal length', 'normal m3', 'calculated length',
+                       'calculated m3', 'QTY', 'width', 'depth', 'timber name', 'name abbreviation'],
+        total:        'Total',
+        wood:         'Wood',
+        joints:       'Joints',
+        placement:    'Placement',
+        wood_joints:  'Total joints + wood',
+        euro:         'Euro',
+        prices_title: 'Prices for this file',
+        prices_note:  'Changing a price here updates the totals on the Data sheet.'
       },
       'nl' => {
-        menu:          'Houtstaat (Excel pivot)...',
-        save_title:    'Houtstaat opslaan',
-        not_saved:     'Houtstaat niet opgeslagen.',
-        no_template:   'Excel sjabloon niet gevonden (pivot.xlsm / pivot.xls) in:',
-        collecting:    'Balken verzamelen: %d / %d',
-        filling:       'Excel bestand invullen...',
-        save_error:    "Fout bij opslaan van het Excel bestand (is het open in Excel?).\nSluit Excel en exporteer opnieuw.",
-        saved:         'Houtstaat opgeslagen:',
-        error:         'Fout bij maken van de houtstaat:'
+        menu:         'Houtstaat (Excel)...',
+        menu_language: 'Houtstaat: Excel taal...',
+        lang_title:   'Houtstaat - Excel taal',
+        lang_prompt:  'Taal van tabbladen en teksten',
+        lang_auto:    'Automatisch (zoals SketchUp)',
+        save_title:   'Houtstaat opslaan',
+        collecting:   'Balken opmeten: %d / %d',
+        writing:      'Excel bestand schrijven...',
+        file_in_use:  "Kan het bestand niet schrijven (is het open in Excel?).\nSluit het en exporteer opnieuw.",
+        saved:        "Houtstaat opgeslagen:\n%s\n\nNu openen?",
+        no_timbers:   'Geen zichtbare balken (componenten) gevonden.',
+        error:        'Fout bij maken van de houtstaat:',
+        undo:         'Houtstaat',
+        sheet_grid:   'Houtstaat',
+        sheet_order:  'Bestelstaat',
+        sheet_data:   'Data',
+        sheet_prices: 'Prijzen',
+        grid_title:   'Houtstaat: ',
+        order_title:  'Bestelling: ',
+        detail_list:  'detail Lijst',
+        headers:      ['#', 'Naam voor houtstaat', 'layer', 'combinaties', 'normale lengte', 'normale m3',
+                       'berekende lengte', 'berekende m3', 'QTY', 'balk breedte', 'balk dikte',
+                       'balknaam', 'Balknaam afkorting'],
+        total:        'Totaal',
+        wood:         'Hout',
+        joints:       'Kappen',
+        placement:    'Plaatsen',
+        wood_joints:  'Totaal kappen + hout',
+        euro:         'Euro',
+        prices_title: 'Prijzen voor dit bestand',
+        prices_note:  'Een prijs hier aanpassen past de totalen op het Data blad aan.'
       }
     }.freeze
 
-    def self.t(key)
-      lang = CB_TF::Prices.language
+    # Dialog texts: SketchUp's language.
+    def self.t(key, lang = CB_TF::Prices.language)
       (STRINGS[lang] || STRINGS['en'])[key] || STRINGS['en'][key]
+    end
+
+    # Workbook texts: the chosen Excel export language.
+    def self.x(key)
+      t(key, excel_language)
+    end
+
+    # ---------------------------------------------------------------
+    # Excel export language ('auto' = same as SketchUp)
+    # ---------------------------------------------------------------
+    PREF = 'TF_Houtstaat'.freeze
+    LANGUAGES = { 'auto' => nil, 'nl' => 'Nederlands', 'en' => 'English' }.freeze
+
+    def self.excel_language
+      lang = Sketchup.read_default(PREF, 'excel_language', 'auto').to_s
+      STRINGS.key?(lang) ? lang : CB_TF::Prices.language
+    end
+
+    def self.choose_excel_language
+      names = LANGUAGES.map { |_code, name| name || t(:lang_auto) }
+      current = Sketchup.read_default(PREF, 'excel_language', 'auto').to_s
+      current_name = names[LANGUAGES.keys.index(current) || 0]
+      input = UI.inputbox([t(:lang_prompt)], [current_name], [names.join('|')], t(:lang_title))
+      return unless input
+
+      Sketchup.write_default(PREF, 'excel_language', LANGUAGES.keys[names.index(input[0]) || 0])
     end
 
     def self.add_menu_items(menu)
       menu.add_item(t(:menu)) { CB_TF::Houtstaat.export }
+      menu.add_item(t(:menu_language)) { CB_TF::Houtstaat.choose_excel_language }
     end
 
     # ---------------------------------------------------------------
-    # Helpers
+    # Export
     # ---------------------------------------------------------------
-    def self.template_path
-      TEMPLATES.map { |f| File.join(__dir__, f) }.find { |p| File.exist?(p) }
+    def self.export
+      model = Sketchup.active_model
+      # No prices in this file yet: ask first (cancel = no export).
+      return unless CB_TF::Prices.set?(model) || CB_TF::Prices.edit(model)
+
+      dir       = model.path.empty? ? '' : File.dirname(model.path)
+      base_name = model.path.empty? ? 'houtstaat' : File.basename(model.path, '.*')
+      out_file  = UI.savepanel(t(:save_title), dir, base_name + '.xlsx')
+      return unless out_file
+
+      out_file = File.join(File.dirname(out_file), File.basename(out_file, '.*') + '.xlsx')
+
+      rows = collect_rows(model)
+      if rows.empty?
+        UI.messagebox(t(:no_timbers))
+        return
+      end
+
+      Sketchup.status_text = t(:writing)
+      book = build_workbook(model, rows)
+      begin
+        book.save(out_file)
+      rescue SystemCallError
+        UI.messagebox(t(:file_in_use))
+        return
+      end
+      Sketchup.status_text = ''
+
+      if UI.messagebox(format(t(:saved), out_file), MB_YESNO) == IDYES
+        UI.openURL('file:///' + out_file.tr('\\', '/').gsub(' ', '%20'))
+      end
+    rescue Exception => e
+      puts "Houtstaat: #{e.class}: #{e.message}\n#{e.backtrace&.first(8)&.join("\n")}"
+      UI.messagebox("#{t(:error)}\n#{e.message}")
     end
+
+    # ---------------------------------------------------------------
+    # Collect timbers
+    # ---------------------------------------------------------------
 
     # TF settings were stored as 0/1 in older versions and true/false now.
     def self.setting_on?(key)
@@ -72,7 +187,9 @@ module CB_TF
       v == true || v.to_s == '1' || v.to_s == 'true'
     end
 
-    # One row per visible timber (no condensing: the pivot table does the grouping).
+    # One row per visible timber. Measuring creates temporary geometry, so it runs
+    # inside an operation that is aborted afterwards (nothing changes in the model).
+    # Copies of the same component with the same scale are measured only once.
     def self.collect_rows(model)
       min_extra = Sketchup.read_default('TF', 'min_extra_timber_length', '24').to_i
       metric    = setting_on?('metric')
@@ -80,150 +197,233 @@ module CB_TF
 
       timbers = model.active_entities.grep(Sketchup::ComponentInstance)
                      .reject { |t| t.hidden? || !t.layer.visible? }
-      tdims = []
-      timbers.each_with_index.map do |timber, i|
-        Sketchup.status_text = format(t(:collecting), i + 1, timbers.size)
-        CB_TF.get_dimensions(timber, min_extra, metric, roundup, tdims)
-        name = timber.name.empty? ? timber.definition.name : timber.name
-        Row.new(name, timber.layer.name, tdims[0], tdims[1], tdims[2])
-      end
-    end
-
-    # ---------------------------------------------------------------
-    # Export
-    # ---------------------------------------------------------------
-    def self.export
-      model    = Sketchup.active_model
-      template = template_path
-      unless template
-        UI.messagebox("#{t(:no_template)}\n#{__dir__}")
-        return
-      end
-      # No prices in this file yet: ask first (cancel = no export).
-      return unless CB_TF::Prices.set?(model) || CB_TF::Prices.edit(model)
-
-      ext       = File.extname(template) # .xlsm or .xls, same as the template
-      dir       = model.path.empty? ? '' : File.dirname(model.path)
-      base_name = model.path.empty? ? 'houtstaat' : File.basename(model.path, '.*')
-      out_file  = UI.savepanel(t(:save_title), dir, base_name + ext)
-      unless out_file
-        UI.messagebox(t(:not_saved))
-        return
-      end
-      out_file = File.join(File.dirname(out_file), File.basename(out_file, '.*') + ext)
-
-      rows = collect_rows(model)
-
-      require 'win32ole'
-      excel = WIN32OLE.new('Excel.Application')
-      unless file_loaded?('excel_constants')
-        WIN32OLE.const_load(excel, CB_TF::ExcelConst)
-        file_loaded('excel_constants')
-      end
-
-      File.delete(out_file) if File.exist?(out_file)
-      FileUtils.cp(template, out_file)
-      excel.visible = true
-      workbook = excel.Workbooks.Open(out_file.tr('/', '\\'))
-
-      Sketchup.status_text = t(:filling)
-      fill_data_sheet(workbook.Worksheets(DATA_SHEET), model, rows)
-      CB_TF::Prices.write_to_workbook(workbook, model)
-
+      cache = {}
+      rows  = []
+      model.start_operation(t(:undo), true)
       begin
-        workbook.Save
-      rescue StandardError
-        UI.messagebox(t(:save_error))
-        return
-      end
-      workbook.Close(1)
-      workbook = nil
-      Sketchup.status_text = ''
-      UI.messagebox("#{t(:saved)}\n#{out_file}")
-    rescue Exception => e
-      puts "Houtstaat: #{e.class}: #{e.message}\n#{e.backtrace&.first(5)&.join("\n")}"
-      UI.messagebox("#{t(:error)}\n#{e.message}")
-    ensure
-      if excel
-        begin
-          excel.Quit if workbook.nil?
-        rescue StandardError
-          nil
+        timbers.each_with_index do |timber, i|
+          Sketchup.status_text = format(t(:collecting), i + 1, timbers.size) if (i % 10).zero?
+          key = [timber.definition.entityID, scale_key(timber.transformation)]
+          dims = cache[key] ||= begin
+            tdims = []
+            CB_TF.get_dimensions(timber, min_extra, metric, roundup, tdims)
+            tdims[0, 3]
+          end
+          name = timber.name.empty? ? timber.definition.name : timber.name
+          rows << Row.new(name, timber.layer.name, dims[0], dims[1], dims[2])
         end
+      ensure
+        model.abort_operation
       end
-      model.definitions.purge_unused if model
+      rows
     end
 
-    # Fills the "Data" sheet. Formulas use Dutch function names and separators,
-    # exactly as in the original houtstaat export.
-    def self.fill_data_sheet(ws, model, rows)
-      ws.name = 'Data'
+    # Axis lengths of a transformation (scale), rounded to ignore float noise.
+    def self.scale_key(tr)
+      a = tr.to_a
+      [0, 4, 8].map { |i| Math.sqrt(a[i]**2 + a[i + 1]**2 + a[i + 2]**2).round(6) }
+    end
 
-      { 'a' => '0', 'c' => '0,00000', 'd' => 'text', 'e' => '0,00000', 'f' => '0,00000',
-        'g' => '0,000', 'h' => '0,00000', 'i' => '0', 'j' => '0', 'k' => '0' }
-        .each { |col, fmt| ws.columns(col).NumberFormat = fmt }
+    # ---------------------------------------------------------------
+    # Excel math mirrored in Ruby (to group rows the same way Excel calculates)
+    # ---------------------------------------------------------------
+    def self.width_cm(row)
+      (row.w.to_f / 10).round(2)
+    end
 
-      { 'a' => 10, 'b' => 20, 'c' => 7, 'd' => 7, 'e' => 7, 'f' => 7, 'g' => 15,
-        'h' => 15, 'i' => 15, 'j' => 7, 'k' => 7, 'l' => 10, 'm' => 10 }
-        .each { |col, width| ws.columns(col).columnwidth = width }
+    def self.depth_cm(row)
+      (row.d.to_f / 10).round(2)
+    end
 
-      ws.cells(2, 3).value = model.name # customer / project name
+    def self.length_m(row)
+      row.l.to_f / 1000
+    end
 
-      row = 4
-      ['#', 'Naam voor houtstaat', 'layer', 'combinaties', 'normale lengte', 'normale m3',
-       'berekende lengte', 'berekende m3', 'QTY', 'balk breedte', 'balk dikte',
-       'balknaam', 'Balknaam afkorting'].each_with_index do |header, i|
-        ws.cells(row, i + 1).value = header
+    # Same as =MROUND(ROUNDUP(length + 0.15, 1), 0.25)
+    def self.calc_length(row)
+      up = ((length_m(row) + 0.15) * 10).round(9).ceil / 10.0
+      ((up / 0.25).round(9).round * 0.25).round(2)
+    end
+
+    # ---------------------------------------------------------------
+    # Workbook
+    # ---------------------------------------------------------------
+    def self.build_workbook(model, rows)
+      book   = CB_TF::Xlsx::Workbook.new
+      grid   = book.add_sheet(x(:sheet_grid))
+      order  = book.add_sheet(x(:sheet_order))
+      data   = book.add_sheet(x(:sheet_data))
+      prices = book.add_sheet(x(:sheet_prices))
+
+      price_refs = fill_prices(prices, model)
+      last_row   = fill_data(data, model, rows, price_refs)
+
+      # [row, data sheet row number], grouped by cross-section and by tag.
+      data_rows = rows.each_with_index.map { |r, i| [r, FIRST_ROW + i] }
+      sections  = data_rows.group_by { |r, _| [width_cm(r), depth_cm(r)] }.sort.to_h
+      tags      = data_rows.group_by { |r, _| r.tag }.sort_by { |tag, _| tag.downcase }.to_h
+
+      fill_grid(grid, data.name, sections, tags)
+      fill_order(order, data.name, sections, last_row)
+      book
+    end
+
+    def self.fill_prices(sheet, model)
+      sheet.set(1, 1, x(:prices_title), bold: true, size: 14)
+      refs = []
+      CB_TF::Prices.labels(excel_language).zip(CB_TF::Prices.values(model)).each_with_index do |(label, value), i|
+        row = 3 + i
+        sheet.set(row, 1, label)
+        sheet.set(row, 2, value, numfmt: '#,##0.00', border: :thin)
+        refs << CB_TF::Xlsx.sheet_ref(sheet.name, row, 2, absolute: true)
       end
-      ws.rows(row).font.bold = true
-      (2..9).each { |col| ws.cells(row, col).HorizontalAlignment = CB_TF::ExcelConst::XlHAlignRight }
+      sheet.set(7, 1, x(:prices_note), color: '7F7F7F')
+      sheet.width(1, 38)
+      sheet.width(2, 14)
+      refs # [wood per m3, per joint, placement per joint]
+    end
 
-      row += 1
-      top = row
-      rows.each do |r|
-        ws.cells(row, 3).value   = r.tag                                   # C layer
-        ws.cells(row, 5).value   = r.l.to_f / 1000                         # E length (m)
-        ws.cells(row, 7).formula = "=AFRONDEN.N.VEELVOUD(AFRONDEN.NAAR.BOVEN((E#{row} + 0,15);1);0,25)" # G
-        ws.cells(row, 9).value   = 1                                       # I qty
-        ws.cells(row, 10).value  = (r.w.to_f / 10).round(2)                # J width (cm)
-        ws.cells(row, 11).value  = (r.d.to_f / 10).round(2)               # K depth (cm)
-        ws.cells(row, 4).formula = "=J#{row} & Teken(45) & K#{row}"        # D combination
-        ws.cells(row, 8).formula = "=(J#{row} * K#{row} * G#{row})/10000"  # H calculated m3
-        ws.cells(row, 12).value  = r.name                                  # L timber name
-        ws.cells(row, 6).formula = "=(J#{row} * K#{row} * E#{row})/10000"  # F normal m3
-        ws.cells(row, 13).formula = "=links(L#{row};2)"                    # M name abbreviation
-        ws.cells(row, 2).formula = "=(G#{row} & Teken(32)& M#{row})"       # B label
-        row += 1
+    # Fills the Data sheet; returns the last timber row.
+    def self.fill_data(ws, model, rows, price_refs)
+      project = model.name.to_s.empty? ? model.title : model.name
+      ws.set(2, 2, x(:detail_list), bold: true)
+      ws.set(2, 3, project, bold: true)
+
+      head = 4
+      x(:headers).each_with_index do |h, i|
+        ws.set(head, i + 1, h, bold: true, halign: (2..9).cover?(i + 1) ? 'right' : nil)
       end
-      return if rows.empty?
+      ws.freeze(head + 1)
 
-      last = row - 1
-      row += 2
-      ws.cells(row, 1).value   = 'Totaal'
-      ws.cells(row, 9).formula = "=som(I#{top}:I#{last})" # total number of timbers
-      ws.cells(row, 7).formula = "=som(G#{top}:G#{last})" # total length (m)
-      ws.cells(row, 8).formula = "=som(H#{top}:H#{last})" # total volume (m3)
-      totals = row
+      ref = ->(key, r) { CB_TF::Xlsx.ref(r, COL[key]) }
+      rows.each_with_index do |row, i|
+        r = FIRST_ROW + i
+        ws.set(r, COL[:nr], i + 1)
+        ws.set(r, COL[:label], F.new(%(#{ref[:calc_length, r]}&" "&#{ref[:abbrev, r]})))
+        ws.set(r, COL[:tag], row.tag)
+        ws.set(r, COL[:section], F.new(%(#{ref[:width, r]}&"-"&#{ref[:depth, r]})), numfmt: '@')
+        ws.set(r, COL[:length], length_m(row), numfmt: '0.00000')
+        ws.set(r, COL[:m3], F.new("#{ref[:width, r]}*#{ref[:depth, r]}*#{ref[:length, r]}/10000"), numfmt: '0.00000')
+        ws.set(r, COL[:calc_length], F.new("MROUND(ROUNDUP(#{ref[:length, r]}+0.15,1),0.25)"), numfmt: '0.000')
+        ws.set(r, COL[:calc_m3], F.new("#{ref[:width, r]}*#{ref[:depth, r]}*#{ref[:calc_length, r]}/10000"), numfmt: '0.00000')
+        ws.set(r, COL[:qty], 1, numfmt: '0')
+        ws.set(r, COL[:width], width_cm(row))
+        ws.set(r, COL[:depth], depth_cm(row))
+        ws.set(r, COL[:name], row.name)
+        ws.set(r, COL[:abbrev], F.new("LEFT(#{ref[:name, r]},2)"))
+      end
+      last = FIRST_ROW + rows.size - 1
 
-      row += 2
-      ws.cells(row, 7).value   = 'Hout'
-      ws.cells(row, 8).formula = "=AFRONDEN.BOVEN((H#{totals});0,1)*Control!C16"
-      ws.cells(row, 9).value   = 'Euro'
-      row += 1
-      ws.cells(row, 7).value    = 'Kappen'
-      ws.cells(row, 8).formula  = "=I#{totals}*Control!C17*2"
-      ws.cells(row, 9).value    = 'Euro'
-      ws.cells(row, 10).value   = 'Totaal kappen + hout'
-      ws.cells(row, 11).formula = "=som(H#{row - 1}:H#{row})"
-      ws.cells(row, 12).value   = 'Euro'
-      row += 1
-      ws.cells(row, 7).value   = 'Plaatsen'
-      ws.cells(row, 8).formula = "=I#{totals}*Control!C18*2"
-      ws.cells(row, 9).value   = 'Euro'
-      row += 1
-      ws.cells(row, 7).value   = 'Totaal'
-      ws.cells(row, 8).formula = "=som(H#{row - 3}:H#{row - 1})"
-      ws.cells(row, 9).value   = 'Euro'
+      # Totals and prices (same layout as the original houtstaat).
+      sum = ->(key) { F.new("SUM(#{ref[key, FIRST_ROW]}:#{ref[key, last]})") }
+      tot = last + 3
+      ws.set(tot, COL[:nr], x(:total), bold: true)
+      ws.set(tot, COL[:calc_length], sum[:calc_length], bold: true, numfmt: '0.000')
+      ws.set(tot, COL[:calc_m3], sum[:calc_m3], bold: true, numfmt: '0.00000')
+      ws.set(tot, COL[:qty], sum[:qty], bold: true, numfmt: '0')
+
+      wood_ref, joint_ref, place_ref = price_refs
+      money = { numfmt: '#,##0.00' }
+      line = lambda do |row, label, formula, style = {}|
+        ws.set(row, COL[:calc_length], label, style)
+        ws.set(row, COL[:calc_m3], F.new(formula), money.merge(style))
+        ws.set(row, COL[:qty], x(:euro), style)
+      end
+      line.call(tot + 2, x(:wood),      "CEILING(#{ref[:calc_m3, tot]},0.1)*#{wood_ref}")
+      line.call(tot + 3, x(:joints),    "#{ref[:qty, tot]}*#{joint_ref}*2")
+      line.call(tot + 4, x(:placement), "#{ref[:qty, tot]}*#{place_ref}*2")
+      line.call(tot + 5, x(:total),     "SUM(#{ref[:calc_m3, tot + 2]}:#{ref[:calc_m3, tot + 4]})", bold: true)
+      ws.set(tot + 3, COL[:width], x(:wood_joints))
+      ws.set(tot + 3, COL[:depth], F.new("SUM(#{ref[:calc_m3, tot + 2]}:#{ref[:calc_m3, tot + 3]})"), money)
+      ws.set(tot + 3, COL[:name], x(:euro))
+
+      { 1 => 6, 2 => 20, 3 => 12, 4 => 11, 5 => 10, 6 => 10, 7 => 12, 8 => 12, 9 => 6,
+        10 => 9, 11 => 9, 12 => 18, 13 => 10 }.each { |c, w| ws.width(c, w) }
+      last
+    end
+
+    # Grid: tags down, cross-sections across; each cell shows a timber label from Data.
+    def self.fill_grid(ws, data_name, sections, tags)
+      dref = ->(r, c) { CB_TF::Xlsx.sheet_ref(data_name, r, c) }
+      title_ref = CB_TF::Xlsx.sheet_ref(data_name, 2, 3, absolute: true)
+      ws.set(2, 2, F.new(%("#{x(:grid_title)}"&#{title_ref})), bold: true, size: 14)
+
+      section_keys = sections.keys
+      first_col = 4
+      last_col  = first_col + section_keys.size - 1
+      head = { bold: true, fill: HEADER_FILL, border: :thin, halign: 'center', valign: 'center' }
+      tag_style = head.merge(bold: false)
+      cell = { border: :thin, halign: 'center', valign: 'top' }
+
+      # Row 4: title over the section columns; row 5: one header per section.
+      ws.style_range(4, first_col, 4, last_col, head)
+      ws.set(4, first_col, x(:headers)[COL[:section] - 1], head)
+      ws.merge(4, first_col, 4, last_col)
+      section_keys.each_with_index do |key, i|
+        ws.set(5, first_col + i, F.new(dref[sections[key].first[1], COL[:section]]), head.merge(numfmt: '@'))
+        ws.width(first_col + i, 12)
+      end
+
+      row = 6
+      tags.each_value do |tag_rows|
+        by_section = tag_rows.group_by { |r, _| [width_cm(r), depth_cm(r)] }
+        height = by_section.values.map(&:size).max
+
+        ws.style_range(row, 3, row + height - 1, 3, tag_style)
+        ws.set(row, 3, F.new(dref[tag_rows.first[1], COL[:tag]]), tag_style)
+        ws.merge(row, 3, row + height - 1, 3)
+
+        ws.style_range(row, first_col, row + height - 1, last_col, cell)
+        section_keys.each_with_index do |key, i|
+          (by_section[key] || []).each_with_index do |(_, data_row), k|
+            ws.set(row + k, first_col + i, F.new(dref[data_row, COL[:label]]), cell)
+          end
+        end
+        row += height
+      end
+
+      # Column B: one merged label next to all tag rows.
+      ws.style_range(6, 2, row - 1, 2, head)
+      ws.set(6, 2, x(:headers)[COL[:tag] - 1], head)
+      ws.merge(6, 2, row - 1, 2)
+      ws.width(2, 8)
+      ws.width(3, 16)
+      ws.freeze(6, 4)
+    end
+
+    # Order list: one column per cross-section, "quantity X length m" per length.
+    # Quantities are COUNTIFS on the Data sheet, so they follow edits there.
+    def self.fill_order(ws, data_name, sections, last_row)
+      range = lambda do |c|
+        CB_TF::Xlsx.sheet_ref(data_name, FIRST_ROW, c, absolute: true) + ':' +
+          CB_TF::Xlsx.ref(last_row, c, absolute: true)
+      end
+
+      cols  = [sections.size, 6].max
+      title = { bold: true, size: 16, halign: 'center', valign: 'center', border: :thick_bottom }
+      title_ref = CB_TF::Xlsx.sheet_ref(data_name, 2, 3, absolute: true)
+      ws.style_range(2, 1, 2, cols, title)
+      ws.set(2, 1, F.new(%("#{x(:order_title)}"&#{title_ref})), title)
+      ws.merge(2, 1, 2, cols)
+
+      head = { bold: true, fill: ORDER_FILL, border: :thin, halign: 'center', valign: 'center', numfmt: '@' }
+      cell = { border: :thin, halign: 'center', valign: 'center' }
+      lengths_per_section = sections.transform_values { |rs| rs.map { |r, _| calc_length(r) }.uniq.sort }
+      max_len = lengths_per_section.values.map(&:size).max || 0
+
+      sections.each_with_index do |((w, d), section_rows), i|
+        col = 1 + i
+        ws.style_range(5, col, 4 + max_len, col, cell) if max_len > 0
+        ws.set(4, col, F.new(CB_TF::Xlsx.sheet_ref(data_name, section_rows.first[1], COL[:section])), head)
+        lengths_per_section[[w, d]].each_with_index do |len, k|
+          n   = CB_TF::Xlsx.number(len)
+          cnt = "COUNTIFS(#{range[COL[:width]]},#{CB_TF::Xlsx.number(w)}," \
+                "#{range[COL[:depth]]},#{CB_TF::Xlsx.number(d)}," \
+                "#{range[COL[:calc_length]]},#{n})"
+          ws.set(5 + k, col, F.new(%(#{cnt}&" X "&#{n}&"m")), cell)
+        end
+        ws.width(col, 14)
+      end
     end
   end
 end
