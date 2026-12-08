@@ -9,7 +9,7 @@
 #   Houtstaat   - grid: tags (rows) x cross-sections (columns), listing timber labels
 #   Bestelstaat - order list: per cross-section "quantity X length m"
 #   Data        - one row per visible timber (+ totals and prices)
-#   Prijzen     - the prices of this SketchUp file (see prices.rb)
+#   Instellingen - prices of this SketchUp file (prices.rb) + length settings
 #
 # Everything that can be is a formula, so edits in Data/Prijzen flow through to
 # the other sheets. Formulas are stored in Excel's invariant (English) syntax and
@@ -52,7 +52,7 @@ module CB_TF
         sheet_grid:   'Timber list',
         sheet_order:  'Order list',
         sheet_data:   'Data',
-        sheet_prices: 'Prices',
+        sheet_prices: 'Settings',
         grid_title:   'Timber list: ',
         order_title:  'Order: ',
         detail_list:  'detail list',
@@ -65,7 +65,11 @@ module CB_TF
         wood_joints:  'Total joints + wood',
         euro:         'Euro',
         prices_title: 'Prices for this file',
-        prices_note:  'Changing a price here updates the totals on the Data sheet.'
+        length_title: 'Timber length',
+        extra_label:  'Minimum extra length (m)',
+        step_label:   'Round up to (m)',
+        round_label:  'Round up (1 = yes, 0 = no)',
+        prices_note:  'Changing a value here updates the other sheets.'
       },
       'nl' => {
         menu:         'Houtstaat (Excel)...',
@@ -84,7 +88,7 @@ module CB_TF
         sheet_grid:   'Houtstaat',
         sheet_order:  'Bestelstaat',
         sheet_data:   'Data',
-        sheet_prices: 'Prijzen',
+        sheet_prices: 'Instellingen',
         grid_title:   'Houtstaat: ',
         order_title:  'Bestelling: ',
         detail_list:  'detail Lijst',
@@ -98,7 +102,11 @@ module CB_TF
         wood_joints:  'Totaal kappen + hout',
         euro:         'Euro',
         prices_title: 'Prijzen voor dit bestand',
-        prices_note:  'Een prijs hier aanpassen past de totalen op het Data blad aan.'
+        length_title: 'Lengte balken',
+        extra_label:  'Minimum extra lengte (m)',
+        step_label:   'Afronden naar boven op (m)',
+        round_label:  'Afronden (1 = ja, 0 = nee)',
+        prices_note:  'Een waarde hier aanpassen past de andere tabbladen aan.'
       }
     }.freeze
 
@@ -182,9 +190,23 @@ module CB_TF
     # ---------------------------------------------------------------
 
     # TF settings were stored as 0/1 in older versions and true/false now.
-    def self.setting_on?(key)
-      v = Sketchup.read_default('TF', key, false)
+    def self.setting_on?(key, default = false)
+      v = Sketchup.read_default('TF', key, default)
       v == true || v.to_s == '1' || v.to_s == 'true'
+    end
+
+    # Length settings, from Clark's Configure window (Extensions > Timber Framing > Configure):
+    #   extra - "Minimum Extra Timber Length": cm when Metric, inches when English; as metres
+    #   step  - "Houtstaat (Excel) only - Round Up Length To (cm)", as metres
+    #   round - "Round Up Dimensions on Timber list?"
+    LengthSettings = Struct.new(:extra, :step, :round) unless defined?(LengthSettings)
+
+    def self.length_settings
+      raw   = Sketchup.read_default('TF', 'min_extra_timber_length', 0).to_f
+      extra = setting_on?('metric') ? raw / 100 : raw * 0.0254
+      step  = Sketchup.read_default('TF', 'round_up_to_nearest', 25).to_f / 100
+      step  = 0.25 unless step > 0
+      LengthSettings.new(extra.round(4), step.round(4), setting_on?('roundup', true))
     end
 
     # One row per visible timber. Measuring creates temporary geometry, so it runs
@@ -192,8 +214,8 @@ module CB_TF
     # Copies of the same component with the same scale are measured only once.
     def self.collect_rows(model)
       min_extra = Sketchup.read_default('TF', 'min_extra_timber_length', '24').to_i
-      metric    = setting_on?('metric')
-      roundup   = setting_on?('roundup')
+      metric    = true # the houtstaat is always in mm / cm / m
+      roundup   = setting_on?('roundup', true)
 
       timbers = model.active_entities.grep(Sketchup::ComponentInstance)
                      .reject { |t| t.hidden? || !t.layer.visible? }
@@ -239,10 +261,12 @@ module CB_TF
       row.l.to_f / 1000
     end
 
-    # Same as =MROUND(ROUNDUP(length + 0.15, 1), 0.25)
-    def self.calc_length(row)
-      up = ((length_m(row) + 0.15) * 10).round(9).ceil / 10.0
-      ((up / 0.25).round(9).round * 0.25).round(2)
+    # Same as the Data sheet formula: length + extra, rounded up to the next step.
+    #   =ROUND(IF(round=1, CEILING(ROUND(length+extra,3), step), length+extra), 3)
+    def self.calc_length(row, ls)
+      needed = (length_m(row) + ls.extra).round(3)
+      value  = ls.round ? (needed / ls.step).round(9).ceil * ls.step : needed
+      value.round(3)
     end
 
     # ---------------------------------------------------------------
@@ -255,8 +279,9 @@ module CB_TF
       data   = book.add_sheet(x(:sheet_data))
       prices = book.add_sheet(x(:sheet_prices))
 
-      price_refs = fill_prices(prices, model)
-      last_row   = fill_data(data, model, rows, price_refs)
+      ls         = length_settings
+      refs       = fill_settings(prices, model, ls)
+      last_row   = fill_data(data, model, rows, refs)
 
       # [row, data sheet row number], grouped by cross-section and by tag.
       data_rows = rows.each_with_index.map { |r, i| [r, FIRST_ROW + i] }
@@ -264,27 +289,39 @@ module CB_TF
       tags      = data_rows.group_by { |r, _| r.tag }.sort_by { |tag, _| tag.downcase }.to_h
 
       fill_grid(grid, data.name, sections, tags)
-      fill_order(order, data.name, sections, last_row)
+      fill_order(order, data.name, sections, last_row, ls)
       book
     end
 
-    def self.fill_prices(sheet, model)
+    # Settings sheet: prices of this file + length settings. Returns cell references.
+    def self.fill_settings(sheet, model, ls)
+      ref  = ->(row) { CB_TF::Xlsx.sheet_ref(sheet.name, row, 2, absolute: true) }
+      refs = {}
       sheet.set(1, 1, x(:prices_title), bold: true, size: 14)
-      refs = []
+      keys = %i[wood joint placement]
       CB_TF::Prices.labels(excel_language).zip(CB_TF::Prices.values(model)).each_with_index do |(label, value), i|
-        row = 3 + i
-        sheet.set(row, 1, label)
-        sheet.set(row, 2, value, numfmt: '#,##0.00', border: :thin)
-        refs << CB_TF::Xlsx.sheet_ref(sheet.name, row, 2, absolute: true)
+        sheet.set(3 + i, 1, label)
+        sheet.set(3 + i, 2, value, numfmt: '#,##0.00', border: :thin)
+        refs[keys[i]] = ref[3 + i]
       end
-      sheet.set(7, 1, x(:prices_note), color: '7F7F7F')
+
+      sheet.set(7, 1, x(:length_title), bold: true, size: 14)
+      [[:extra, :extra_label, ls.extra, '0.000'],
+       [:step,  :step_label,  ls.step,  '0.00'],
+       [:round, :round_label, ls.round ? 1 : 0, '0']].each_with_index do |(key, label, value, fmt), i|
+        sheet.set(9 + i, 1, x(label))
+        sheet.set(9 + i, 2, value, numfmt: fmt, border: :thin)
+        refs[key] = ref[9 + i]
+      end
+
+      sheet.set(13, 1, x(:prices_note), color: '7F7F7F')
       sheet.width(1, 38)
       sheet.width(2, 14)
-      refs # [wood per m3, per joint, placement per joint]
+      refs
     end
 
     # Fills the Data sheet; returns the last timber row.
-    def self.fill_data(ws, model, rows, price_refs)
+    def self.fill_data(ws, model, rows, refs)
       project = model.name.to_s.empty? ? model.title : model.name
       ws.set(2, 2, x(:detail_list), bold: true)
       ws.set(2, 3, project, bold: true)
@@ -304,7 +341,10 @@ module CB_TF
         ws.set(r, COL[:section], F.new(%(#{ref[:width, r]}&"-"&#{ref[:depth, r]})), numfmt: '@')
         ws.set(r, COL[:length], length_m(row), numfmt: '0.00000')
         ws.set(r, COL[:m3], F.new("#{ref[:width, r]}*#{ref[:depth, r]}*#{ref[:length, r]}/10000"), numfmt: '0.00000')
-        ws.set(r, COL[:calc_length], F.new("MROUND(ROUNDUP(#{ref[:length, r]}+0.15,1),0.25)"), numfmt: '0.000')
+        needed = "#{ref[:length, r]}+#{refs[:extra]}"
+        ws.set(r, COL[:calc_length],
+               F.new("ROUND(IF(#{refs[:round]}=1,CEILING(ROUND(#{needed},3),#{refs[:step]}),#{needed}),3)"),
+               numfmt: '0.000')
         ws.set(r, COL[:calc_m3], F.new("#{ref[:width, r]}*#{ref[:depth, r]}*#{ref[:calc_length, r]}/10000"), numfmt: '0.00000')
         ws.set(r, COL[:qty], 1, numfmt: '0')
         ws.set(r, COL[:width], width_cm(row))
@@ -322,7 +362,7 @@ module CB_TF
       ws.set(tot, COL[:calc_m3], sum[:calc_m3], bold: true, numfmt: '0.00000')
       ws.set(tot, COL[:qty], sum[:qty], bold: true, numfmt: '0')
 
-      wood_ref, joint_ref, place_ref = price_refs
+      wood_ref, joint_ref, place_ref = refs.values_at(:wood, :joint, :placement)
       money = { numfmt: '#,##0.00' }
       line = lambda do |row, label, formula, style = {}|
         ws.set(row, COL[:calc_length], label, style)
@@ -393,7 +433,7 @@ module CB_TF
 
     # Order list: one column per cross-section, "quantity X length m" per length.
     # Quantities are COUNTIFS on the Data sheet, so they follow edits there.
-    def self.fill_order(ws, data_name, sections, last_row)
+    def self.fill_order(ws, data_name, sections, last_row, ls)
       range = lambda do |c|
         CB_TF::Xlsx.sheet_ref(data_name, FIRST_ROW, c, absolute: true) + ':' +
           CB_TF::Xlsx.ref(last_row, c, absolute: true)
@@ -408,7 +448,7 @@ module CB_TF
 
       head = { bold: true, fill: ORDER_FILL, border: :thin, halign: 'center', valign: 'center', numfmt: '@' }
       cell = { border: :thin, halign: 'center', valign: 'center' }
-      lengths_per_section = sections.transform_values { |rs| rs.map { |r, _| calc_length(r) }.uniq.sort }
+      lengths_per_section = sections.transform_values { |rs| rs.map { |r, _| calc_length(r, ls) }.uniq.sort }
       max_len = lengths_per_section.values.map(&:size).max || 0
 
       sections.each_with_index do |((w, d), section_rows), i|
