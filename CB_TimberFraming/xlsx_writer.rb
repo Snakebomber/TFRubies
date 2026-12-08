@@ -48,7 +48,7 @@ module CB_TF
 
     # ---------------------------------------------------------------
     # Styles: pass a hash, get a style index. Options:
-    #   bold: true, size: 14, color: 'RRGGBB', fill: 'RRGGBB',
+    #   bold: true, italic: true, size: 14, color: 'RRGGBB', fill: 'RRGGBB',
     #   border: :thin | :thick_bottom, numfmt: '0.00',
     #   halign: 'center', valign: 'top', wrap: true
     # ---------------------------------------------------------------
@@ -107,6 +107,7 @@ module CB_TF
 
       def font_xml(opts)
         bold  = opts[:bold] ? '<b/>' : ''
+        bold += '<i/>' if opts[:italic]
         color = opts[:color] ? %(<color rgb="FF#{opts[:color]}"/>) : ''
         %(<font>#{bold}<sz val="#{opts[:size] || 11}"/>#{color}<name val="Calibri"/><family val="2"/></font>)
       end
