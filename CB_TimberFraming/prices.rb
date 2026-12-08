@@ -7,7 +7,7 @@
 #   used for new files. No real prices are stored in this source code.
 # * Opening a saved file without prices asks for them (pre-filled with the defaults).
 # * A new file gets the defaults written into it on its first save, once defaults are set.
-# * The timber list export writes the file's prices into Control!C16:C18 of the workbook.
+# * The timber list export (houtstaat.rb) puts these prices on its "Prijzen" sheet.
 # * UI text follows SketchUp's language (Dutch or English; English is the fallback).
 require 'sketchup.rb'
 
@@ -16,12 +16,8 @@ module CB_TF
     DICT = 'TF_Prices'.freeze # attribute dictionary in the model
     PREF = 'TF_Prices'.freeze # SketchUp preferences section for defaults
 
-    # key, cell on the "Control" sheet
-    FIELDS = [
-      ['wood_m3',         'C16'],
-      ['joint',           'C17'],
-      ['placement_joint', 'C18']
-    ].freeze
+    # Price keys, in the order they are shown and exported.
+    FIELDS = %w[wood_m3 joint placement_joint].freeze
 
     # ---------------------------------------------------------------
     # Translations (add a language by adding a block with its code)
@@ -62,12 +58,12 @@ module CB_TF
       STRINGS.key?(lang) ? lang : 'en'
     end
 
-    def self.t(key)
-      STRINGS[language][key] || STRINGS['en'][key] || key.to_s
+    def self.t(key, lang = language)
+      (STRINGS[lang] || STRINGS['en'])[key] || STRINGS['en'][key] || key.to_s
     end
 
-    def self.labels
-      FIELDS.map { |key, *| t(key) }
+    def self.labels(lang = language)
+      FIELDS.map { |key| t(key, lang) }
     end
 
     # ---------------------------------------------------------------
@@ -75,32 +71,32 @@ module CB_TF
     # ---------------------------------------------------------------
     # Defaults are 0 until set on this computer (no real prices in the source code).
     def self.defaults
-      FIELDS.map { |key, _cell| Sketchup.read_default(PREF, key, 0.0).to_f }
+      FIELDS.map { |key| Sketchup.read_default(PREF, key, 0.0).to_f }
     end
 
     def self.defaults_set?
-      FIELDS.all? { |key, _cell| !Sketchup.read_default(PREF, key).nil? }
+      FIELDS.all? { |key| !Sketchup.read_default(PREF, key).nil? }
     end
 
     def self.save_defaults(values)
-      FIELDS.each_with_index { |(key, *), i| Sketchup.write_default(PREF, key, values[i].to_f) }
+      FIELDS.each_with_index { |key, i| Sketchup.write_default(PREF, key, values[i].to_f) }
     end
 
     # ---------------------------------------------------------------
     # Per-model values
     # ---------------------------------------------------------------
     def self.set?(model)
-      FIELDS.all? { |key, *| !model.get_attribute(DICT, key).nil? }
+      FIELDS.all? { |key| !model.get_attribute(DICT, key).nil? }
     end
 
     # The model's prices; falls back to the defaults for anything missing.
     def self.values(model = Sketchup.active_model)
       d = defaults
-      FIELDS.each_with_index.map { |(key, *), i| model.get_attribute(DICT, key, d[i]).to_f }
+      FIELDS.each_with_index.map { |key, i| model.get_attribute(DICT, key, d[i]).to_f }
     end
 
     def self.write(model, values)
-      FIELDS.each_with_index { |(key, *), i| model.set_attribute(DICT, key, values[i].to_f) }
+      FIELDS.each_with_index { |key, i| model.set_attribute(DICT, key, values[i].to_f) }
     end
 
     # Write as an undoable operation (marks the model as modified).
@@ -148,14 +144,6 @@ module CB_TF
           @asking = false
         end
       end
-    end
-
-    # ---------------------------------------------------------------
-    # Excel export
-    # ---------------------------------------------------------------
-    def self.write_to_workbook(workbook, model = Sketchup.active_model)
-      sheet = workbook.Worksheets('Control')
-      values(model).each_with_index { |v, i| sheet.Range(FIELDS[i][1]).Value = v }
     end
 
     # ---------------------------------------------------------------
