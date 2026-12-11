@@ -163,9 +163,9 @@ module CB_TF
         require('win32ole')
         excel = WIN32OLE::new('excel.Application')
         print( "excel version: " + excel.version.to_s + "\n")
-        unless file_loaded?("excel_constants")
+        unless file_loaded?("CB_TF/excel_constants")
           WIN32OLE.const_load(excel, ExcelConst)
-          file_loaded("excel_constants")
+          file_loaded("CB_TF/excel_constants")
         end
         excel.visible = false
       when "C", "T"

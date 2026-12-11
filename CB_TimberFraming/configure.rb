@@ -15,7 +15,7 @@ module CB_TF
         :style => UI::HtmlDialog::STYLE_DIALOG
       })
 
-    path = File.dirname(__FILE__)
+    path = File.dirname(__FILE__.dup.force_encoding("UTF-8")) # __FILE__ can have the wrong encoding on Windows
 
     replacements = {  
       config_json: {
