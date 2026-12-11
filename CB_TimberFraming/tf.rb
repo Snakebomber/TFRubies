@@ -850,7 +850,13 @@ module CB_TF
       SKETCHUP_CONSOLE.show
     end
 
-    cl, scantlings, timbers = collect_timber_lists(min_extra_timber_length, metric, roundup)
+    # measuring adds temporary geometry: throw it away afterwards (see make_timber_list)
+    model.start_operation("Collect Timbers", true)
+    begin
+      cl, scantlings, timbers = collect_timber_lists(min_extra_timber_length, metric, roundup)
+    ensure
+      model.abort_operation
+    end
 
     layout_doc = nil
 

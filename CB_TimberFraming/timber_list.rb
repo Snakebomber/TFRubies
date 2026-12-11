@@ -183,10 +183,8 @@ module CB_TF
         if tl_file_name
           puts("saving timber list as: #{tl_file_name}")
           puts("Using tally by tag") if tally_by_tag
-          begin
-            File.delete(tl_file_name)
-          rescue
-          end
+          # a file that can't be removed (open in Excel?) is reported by the rescue below
+          File.delete(tl_file_name) if File.exist?(tl_file_name)
         else
           return
         end
@@ -260,6 +258,12 @@ module CB_TF
         row = 4
       end
 
+      # Measuring a timber (get_dimensions) adds temporary geometry to the model.
+      # Do all of it inside one operation and abort that operation afterwards:
+      # no undo steps, nothing left behind, and no need for purge_unused (which
+      # also deleted the user's own unused components).
+      model.start_operation("Timber List", true)
+      collecting = true
       cl, ul, nl = collect_timber_lists(min_extra_timber_length, metric, roundup)
       
       if tally_by_tag
@@ -280,6 +284,8 @@ module CB_TF
           list.condense!
         end
       end  
+      model.abort_operation
+      collecting = false
 
       print("exporting\n")
       case file_format
@@ -627,10 +633,10 @@ module CB_TF
           end
           ct.count.times do
             if metric
-              tl_file << ct.name  << ",," << ct.w << "," << ct.d << "," << (ct.ft/1000.0).round(3) << "," << (ct.l/10.0).round(1) << "\n"
+              tl_file << csv_field(ct.name) << ",," << ct.w << "," << ct.d << "," << (ct.ft/1000.0).round(3) << "," << (ct.l/10.0).round(1) << "\n"
             else
               #                        A B      C               D               E                F
-              tl_file << ct.name  << ",," << ct.w << "," << ct.d << "," << ct.ft << "," << ct.l << "," << "=(C#{row}*D#{row}*E#{row})/12" << "\n"
+              tl_file << csv_field(ct.name) << ",," << ct.w << "," << ct.d << "," << ct.ft << "," << ct.l << "," << "=(C#{row}*D#{row}*E#{row})/12" << "\n"
             end
             row+=1
           end
@@ -648,9 +654,9 @@ module CB_TF
         row+=1
         ul.each do |ct|
           if metric
-            tl_file << ct.name << "," << ct.count << "," << ct.w << "," << ct.d << "," << (ct.ft/1000.0).round(3) << "," << (ct.l/10.0).round(1) << "\n"
+            tl_file << csv_field(ct.name) << "," << ct.count << "," << ct.w << "," << ct.d << "," << (ct.ft/1000.0).round(3) << "," << (ct.l/10.0).round(1) << "\n"
           else
-            tl_file << ct.name << "," << ct.count << "," << ct.w << "," << ct.d << "," << ct.ft << "," << ct.l << "," << "=(B#{row}*C#{row}*D#{row}*E#{row})/12" << "\n"
+            tl_file << csv_field(ct.name) << "," << ct.count << "," << ct.w << "," << ct.d << "," << ct.ft << "," << ct.l << "," << "=(B#{row}*C#{row}*D#{row}*E#{row})/12" << "\n"
           end
           row+=1
         end
@@ -683,7 +689,7 @@ module CB_TF
           end
           row+=1
           layer_lists.each_pair do |layer, list|
-            tl_file << "\n" << "<Tag: #{layer.name}>\n"
+            tl_file << "\n" << csv_field("<Tag: #{layer.name}>") << "\n"
             list.each do |ct|
               if metric
                 tl_file << ct.count << "," << ct.w << "," << ct.d << "," << (ct.ft/1000.0).round(3) << "," << ((ct.w * ct.d * ct.ft * ct.count)/1000000000.0).round(6) << "\n"
@@ -800,14 +806,21 @@ module CB_TF
         tl_file.close
       end  # file format case
       print("Timber list created.\n")
-      begin
-        rescue
-          print("Error creating timber list: " + $!.message + "\n")
-          UI.messagebox("Error creating timber list: " + $!.message)
-        ensure
-      end
-      model.definitions.purge_unused
+    rescue StandardError => e
+      # This handler used to be an empty begin block, so it caught nothing.
+      model.abort_operation if collecting
+      print("Error creating timber list: " + e.message + "\n")
+      UI.messagebox("Error creating timber list: " + e.message)
+    ensure
+      tl_file.close if tl_file && !tl_file.closed?
     end
+  end
+
+  # A CSV field: quoted when it contains a comma, quote or line break.
+  def CB_TF.csv_field(text)
+    text = text.to_s
+    return text unless text =~ /[",\r\n]/
+    '"' + text.gsub('"', '""') + '"'
   end
 
   def CB_TF.count_joints
