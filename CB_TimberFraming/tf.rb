@@ -317,6 +317,22 @@ module CB_TF
   ##  TODO:
   ##  - Have we lost the ability for user to customize shop drawing styles?
 
+  # Style for the shop drawing scenes: ours if the model has it, otherwise
+  # SketchUp's default style, added and renamed. The added style is found by
+  # comparing the list before and after, because its name ("[Default Style]")
+  # is translated in other SketchUp languages, and the file may be missing.
+  def CB_TF.shop_style(styles, name)
+    style = styles.find { |s| s.name == name }
+    return style if style
+    before = styles.to_a
+    file = Sketchup.find_support_file("00Default Style.style", "Styles/Default Styles")
+    styles.add_style(file, false) if file
+    style = (styles.to_a - before).first || styles.selected_style
+    style.name = name
+    style.description = "Auto-added by Timber Framing Extensions for Shop Drawings"
+    style
+  end
+
   def CB_TF.make_shop_drawings(original, batch: false, preview: false, add_to_layout: false, layout_doc: nil)
     tm = Time.now
     side_spacing = Sketchup.read_default("TF", "side_spacing", "30").to_i
@@ -336,6 +352,7 @@ module CB_TF
       return
 		end
     model.start_operation("Make shop drawings", true)
+    op_phase = 1 # see the rescue at the end of this method
 
     # save this stuff so we can restore the view after
     view = model.active_view
@@ -504,17 +521,7 @@ module CB_TF
     tf_3d_shops_layer.visible = false
     
     styles = model.styles
-    tf_shops_style = nil
-    styles.each do |s|
-      tf_shops_style = s if s.name == "tf_shops_style"
-    end
-    unless tf_shops_style
-      puts "tf_shops_style not found.  Adding it."
-      status = styles.add_style(Sketchup.find_support_file("00Default Style.style", "Styles/Default Styles"), false)
-      tf_shops_style = styles["[Default Style]"]
-      tf_shops_style.name = "tf_shops_style"
-      tf_shops_style.description = "Auto-added by Timber Framing Extensions for Shop Drawings"
-    end
+    tf_shops_style = shop_style(styles, "tf_shops_style")
     styles.selected_style = tf_shops_style
 
     # create the 3D view timber
@@ -632,6 +639,7 @@ module CB_TF
     # https://forums.sketchup.com/t/after-exploding-a-group-at-the-root-context-undo-causes-a-bugsplat/268302
     model.commit_operation 
     model.start_operation("Make Shop Drawings (will be undone)", true) # I only want to Undo up to this point, so I can't set the 4th argument to true
+    op_phase = 2
 
     puts("adjusting camera settings")
     camera = Sketchup::Camera.new
@@ -684,17 +692,7 @@ module CB_TF
     status = tf_shops_page.update
     pages.selected_page = tf_shops_page
 
-    tf_3d_shops_style = nil
-    styles.each do |s|
-      tf_3d_shops_style = s if s.name == "tf_3d_shops_style"
-    end
-    unless tf_3d_shops_style
-      puts "tf_3d_shops_style not found.  Adding it."
-      status = styles.add_style(Sketchup.find_support_file("00Default Style.style", "Styles/Default Styles"), false)
-      tf_3d_shops_style = styles["[Default Style]"]
-      tf_3d_shops_style.name = "tf_3d_shops_style"
-      tf_3d_shops_style.description = "Auto-added by Timber Framing Extensions for Shop Drawings"
-    end
+    tf_3d_shops_style = shop_style(styles, "tf_3d_shops_style")
     styles.selected_style = tf_3d_shops_style
 
     tf_3d_shops_layer.visible = true
@@ -712,6 +710,7 @@ module CB_TF
     status = tf_3d_shops_page.update
     pages.selected_page = tf_shops_page
 
+    op_phase = 3 # from here on, the rescue/ensure below puts everything back
     begin
       if (preview)
         UI.messagebox("Preview of Shop Drawing.")
@@ -774,6 +773,15 @@ module CB_TF
       Sketchup.undo
       puts "view restored"
     end
+  rescue StandardError => e
+    # An error before the save step used to leave an operation open (the
+    # begin/ensure above only covers the save step). Roll the model back
+    # instead, so nothing is left half-done.
+    raise if op_phase.nil? || op_phase == 3
+    model.abort_operation
+    Sketchup.undo if op_phase == 2 # the first part was already committed
+    model.active_view.camera = save_cam
+    UI.messagebox("Timber Framing: Error creating shop drawings: " + e.message)
   end  # make shop drawings
 
   def CB_TF.batch_make_shop_drawings(with_layout: false)
@@ -839,7 +847,13 @@ module CB_TF
       SKETCHUP_CONSOLE.show
     end
 
-    cl, scantlings, timbers = collect_timber_lists(min_extra_timber_length, metric, roundup)
+    # measuring adds temporary geometry: throw it away afterwards (see make_timber_list)
+    model.start_operation("Collect Timbers", true)
+    begin
+      cl, scantlings, timbers = collect_timber_lists(min_extra_timber_length, metric, roundup)
+    ensure
+      model.abort_operation
+    end
 
     layout_doc = nil
 
@@ -982,6 +996,7 @@ module CB_TF
       UI.messagebox("The component must be solid (except for the cutting face)")
       return
     end
+    Sketchup.active_model.start_operation("Create Joint", true)
     dfn = sel.definition
     unless dfn.behavior.is2d?
       #print ("was not set to glue - setting it now.\n")
@@ -1030,6 +1045,7 @@ module CB_TF
       end
     end
     bfs.each {|base| base.erase! if base.valid?}
+    Sketchup.active_model.commit_operation
   end
 
 
@@ -1057,7 +1073,9 @@ module CB_TF
     return nil unless sel_is_tenon
     sel = selected_component
     dfn = sel.definition
+    Sketchup.active_model.start_operation("Remove Joint", true)
     dfn.delete_attribute(JAD, "tenon")
+    Sketchup.active_model.commit_operation
     #print "tenon cleared:", sel, "\n"
   end
 
@@ -1068,17 +1086,21 @@ module CB_TF
   ##
   def CB_TF.make_peg
     return nil unless sel=selected_face
+    Sketchup.active_model.start_operation("Create Peg", true)
     sel.set_attribute(JAD, "peg", true)
+    Sketchup.active_model.commit_operation
     print "peg made:", sel, "\n"
   end
 
   def CB_TF.set_dod(sel)
     prompts = ["Degree of Difficulty:"]
     defaults = [sel.definition.get_attribute(JAD, "DoD", 0.0)]
-    results = inputbox(prompts, defaults, "Set New DoD")
+    results = UI.inputbox(prompts, defaults, "Set New DoD")
     return if !results
     dod = results[0]
+    Sketchup.active_model.start_operation("Set DoD", true)
     sel.definition.set_attribute(JAD, "DoD", dod)
+    Sketchup.active_model.commit_operation
     #print ("DoD set to "+ dod.to_s+"\n")
   end
 
@@ -1152,75 +1174,73 @@ module CB_TF
     return MF_ENABLED if Sketchup.active_model.selection.empty?
     return MF_GRAYED
   end
-end # module CB_TF
+  # Menus - set up once, also when the file is loaded again
+  unless file_loaded?(__FILE__)
 
-# main program - runs when the script gets loaded
-unless file_loaded?("tf.rb")
-
-  UI.add_context_menu_handler do |menu|
-    if menu == nil
-      UI.messagebox("Error settting context menu handler")
-    end
-    if CB_TF.sel_is_tenon
-      menu.add_separator
-      menu.add_item("Timber Framing ID: Joint") {UI.beep}
-    elsif CB_TF.sel_is_peg
-      menu.add_separator
-      menu.add_item("Timber Framing ID: Peg") {UI.beep}
-    end
-
-    if (sel = CB_TF.selected_component)
-      menu.add_separator
-      tenon_menu_item = menu.add_item("Create Joint") {CB_TF.create_joint}
-      menu.set_validation_proc(tenon_menu_item) {CB_TF.tenon_valid_proc(sel)}
-      shop_preview_menu_item = menu.add_item("Preview Shop Drawings") {CB_TF.make_shop_drawings(sel, preview: true)}
-      menu.set_validation_proc(shop_preview_menu_item) {CB_TF.shop_dwg_valid_proc(sel)}
-      shop_dwg_menu_item = menu.add_item("Make Shop Drawings") {CB_TF.make_shop_drawings(sel)}
-      menu.set_validation_proc(shop_dwg_menu_item) {CB_TF.shop_dwg_valid_proc(sel)}
-      # auto_dimensions_menu_item = menu.add_item("Timber Framing Add Dimensions") {CB_TF.auto_dimensions(sel)} ## Experimental
-      # menu.set_validation_proc(auto_dimensions_menu_item) {CB_TF.auto_dimensions_valid_proc(sel)}
-      dod = 0.0
-      if sel.parent == Sketchup.active_model
-        dod = sel.definition.get_attribute(CB_TF::JAD, "DoD", 0.0)
+    UI.add_context_menu_handler do |menu|
+      if menu == nil
+        UI.messagebox("Error settting context menu handler")
       end
-      set_dod_menu_item = menu.add_item("Set DoD (currently " + dod.to_s + ")") {CB_TF.set_dod(sel)}
-      menu.set_validation_proc(set_dod_menu_item) {CB_TF.shop_dwg_valid_proc(sel)}  # same rules as shop dwg
-      intersect_menu_item = menu.add_item("Interect Timber with Model") {CB_TF.intersect_timber(sel)}
-      menu.set_validation_proc(intersect_menu_item) {CB_TF.shop_dwg_valid_proc(sel)}
-    end
+      if CB_TF.sel_is_tenon
+        menu.add_separator
+        menu.add_item("Timber Framing ID: Joint") {UI.beep}
+      elsif CB_TF.sel_is_peg
+        menu.add_separator
+        menu.add_item("Timber Framing ID: Peg") {UI.beep}
+      end
 
-    if CB_TF.selected_face
-      menu.add_separator
-      peg_menu_item = menu.add_item("Create Peg") {CB_TF.make_peg}
-      menu.set_validation_proc(peg_menu_item) {CB_TF.peg_valid_proc}
-    end
-  end # context (right click) menu
+      if (sel = CB_TF.selected_component)
+        menu.add_separator
+        tenon_menu_item = menu.add_item("Create Joint") {CB_TF.create_joint}
+        menu.set_validation_proc(tenon_menu_item) {CB_TF.tenon_valid_proc(sel)}
+        shop_preview_menu_item = menu.add_item("Preview Shop Drawings") {CB_TF.make_shop_drawings(sel, preview: true)}
+        menu.set_validation_proc(shop_preview_menu_item) {CB_TF.shop_dwg_valid_proc(sel)}
+        shop_dwg_menu_item = menu.add_item("Make Shop Drawings") {CB_TF.make_shop_drawings(sel)}
+        menu.set_validation_proc(shop_dwg_menu_item) {CB_TF.shop_dwg_valid_proc(sel)}
+        # auto_dimensions_menu_item = menu.add_item("Timber Framing Add Dimensions") {CB_TF.auto_dimensions(sel)} ## Experimental
+        # menu.set_validation_proc(auto_dimensions_menu_item) {CB_TF.auto_dimensions_valid_proc(sel)}
+        dod = 0.0
+        if sel.parent == Sketchup.active_model
+          dod = sel.definition.get_attribute(CB_TF::JAD, "DoD", 0.0)
+        end
+        set_dod_menu_item = menu.add_item("Set DoD (currently " + dod.to_s + ")") {CB_TF.set_dod(sel)}
+        menu.set_validation_proc(set_dod_menu_item) {CB_TF.shop_dwg_valid_proc(sel)}  # same rules as shop dwg
+        intersect_menu_item = menu.add_item("Interect Timber with Model") {CB_TF.intersect_timber(sel)}
+        menu.set_validation_proc(intersect_menu_item) {CB_TF.shop_dwg_valid_proc(sel)}
+      end
 
-  tf_menu = UI.menu("Extensions").add_submenu("Timber Framing")
-  if tf_menu == nil
-    UI.messagebox("Timber Framing: Error adding plugins menu")
+      if CB_TF.selected_face
+        menu.add_separator
+        peg_menu_item = menu.add_item("Create Peg") {CB_TF.make_peg}
+        menu.set_validation_proc(peg_menu_item) {CB_TF.peg_valid_proc}
+      end
+    end # context (right click) menu
+
+    tf_menu = UI.menu("Extensions").add_submenu("Timber Framing")
+    if tf_menu == nil
+      UI.messagebox("Timber Framing: Error adding plugins menu")
+    end
+    tf_menu.add_item("Timber List") {CB_TF.make_timber_list}
+    tf_menu.add_item("Count Joints and Timbers") {CB_TF.count_joints}
+    tf_menu.add_item("Show Pegs") {CB_TF.show_pegs}
+    tf_menu.add_item("Peg Report") {CB_TF.peg_report}
+    tf_menu.add_item("DoD Report") {CB_TF.dod_report}
+    tf_menu.add_item("Make Shop Drawings (Batch)") {CB_TF.batch_make_shop_drawings(with_layout: true)}
+    tf_menu.add_item("Make Shop Drawings (Batch, SKP files only)") {CB_TF.batch_make_shop_drawings(with_layout: false)}
+    tf_menu.add_item("Send Shops to Layout (Single)") {CB_TF.send_shops_to_layout}
+    tf_menu.add_item("Send Shops to Layout (Batch)") {CB_TF.batch_shops_to_layout}
+    peg_tool_item = tf_menu.add_item("Peg Tool"){Sketchup.active_model.select_tool(CB_TF::TFPegTool.new)}
+    tf_menu.set_validation_proc(peg_tool_item) {CB_TF.peg_tool_valid_proc}
+    stretch_tool_item = tf_menu.add_item("Stretch Tool"){Sketchup.active_model.select_tool(CB_TF::TFStretchTool.new)}
+    tf_menu.set_validation_proc(stretch_tool_item) {CB_TF.stretch_tool_valid_proc}
+    tf_menu.add_item("Assign DoD Tool"){Sketchup.active_model.select_tool(CB_TF::DoDTool.new)}
+    tf_menu.add_separator
+    CB_TF::Houtstaat.add_menu_items(tf_menu)  # custom: timber list (Excel pivot)
+    CB_TF::Prices.add_menu_items(tf_menu)     # custom: prices per file / defaults
+    tf_menu.add_separator
+    tf_menu.add_item("Configure") {CB_TF.configure}
+    tf_menu.add_item("About") {CB_TF.tf_version}
+    tf_menu.add_item("Contribute") {CB_TF.tf_contribute}
   end
-  tf_menu.add_item("Timber List") {CB_TF.make_timber_list}
-  tf_menu.add_item("Count Joints and Timbers") {CB_TF.count_joints}
-  tf_menu.add_item("Show Pegs") {CB_TF.show_pegs}
-  tf_menu.add_item("Peg Report") {CB_TF.peg_report}
-  tf_menu.add_item("DoD Report") {CB_TF.dod_report}
-  tf_menu.add_item("Make Shop Drawings (Batch)") {CB_TF.batch_make_shop_drawings(with_layout: true)}
-  tf_menu.add_item("Make Shop Drawings (Batch, SKP files only)") {CB_TF.batch_make_shop_drawings(with_layout: false)}
-  tf_menu.add_item("Send Shops to Layout (Single)") {CB_TF.send_shops_to_layout}
-  tf_menu.add_item("Send Shops to Layout (Batch)") {CB_TF.batch_shops_to_layout}
-  peg_tool_item = tf_menu.add_item("Peg Tool"){Sketchup.active_model.select_tool(CB_TF::TFPegTool.new)}
-  tf_menu.set_validation_proc(peg_tool_item) {CB_TF.peg_tool_valid_proc}
-  stretch_tool_item = tf_menu.add_item("Stretch Tool"){Sketchup.active_model.select_tool(CB_TF::TFStretchTool.new)}
-  tf_menu.set_validation_proc(stretch_tool_item) {CB_TF.stretch_tool_valid_proc}
-  tf_menu.add_item("Assign DoD Tool"){Sketchup.active_model.select_tool(CB_TF::DoDTool.new)}
-  tf_menu.add_separator
-  CB_TF::Houtstaat.add_menu_items(tf_menu)  # custom: timber list (Excel pivot)
-  CB_TF::Prices.add_menu_items(tf_menu)     # custom: prices per file / defaults
-  tf_menu.add_separator
-  tf_menu.add_item("Configure") {CB_TF.configure}
-  tf_menu.add_item("About") {CB_TF.tf_version}
-  tf_menu.add_item("Contribute") {CB_TF.tf_contribute}
-end
-
-file_loaded("tf.rb")
+  file_loaded(__FILE__)
+end # module CB_TF
