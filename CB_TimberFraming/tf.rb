@@ -317,6 +317,22 @@ module CB_TF
   ##  TODO:
   ##  - Have we lost the ability for user to customize shop drawing styles?
 
+  # Style for the shop drawing scenes: ours if the model has it, otherwise
+  # SketchUp's default style, added and renamed. The added style is found by
+  # comparing the list before and after, because its name ("[Default Style]")
+  # is translated in other SketchUp languages, and the file may be missing.
+  def CB_TF.shop_style(styles, name)
+    style = styles.find { |s| s.name == name }
+    return style if style
+    before = styles.to_a
+    file = Sketchup.find_support_file("00Default Style.style", "Styles/Default Styles")
+    styles.add_style(file, false) if file
+    style = (styles.to_a - before).first || styles.selected_style
+    style.name = name
+    style.description = "Auto-added by Timber Framing Extensions for Shop Drawings"
+    style
+  end
+
   def CB_TF.make_shop_drawings(original, batch: false, preview: false, add_to_layout: false, layout_doc: nil)
     tm = Time.now
     side_spacing = Sketchup.read_default("TF", "side_spacing", "30").to_i
@@ -504,17 +520,7 @@ module CB_TF
     tf_3d_shops_layer.visible = false
     
     styles = model.styles
-    tf_shops_style = nil
-    styles.each do |s|
-      tf_shops_style = s if s.name == "tf_shops_style"
-    end
-    unless tf_shops_style
-      puts "tf_shops_style not found.  Adding it."
-      status = styles.add_style(Sketchup.find_support_file("00Default Style.style", "Styles/Default Styles"), false)
-      tf_shops_style = styles["[Default Style]"]
-      tf_shops_style.name = "tf_shops_style"
-      tf_shops_style.description = "Auto-added by Timber Framing Extensions for Shop Drawings"
-    end
+    tf_shops_style = shop_style(styles, "tf_shops_style")
     styles.selected_style = tf_shops_style
 
     # create the 3D view timber
@@ -684,17 +690,7 @@ module CB_TF
     status = tf_shops_page.update
     pages.selected_page = tf_shops_page
 
-    tf_3d_shops_style = nil
-    styles.each do |s|
-      tf_3d_shops_style = s if s.name == "tf_3d_shops_style"
-    end
-    unless tf_3d_shops_style
-      puts "tf_3d_shops_style not found.  Adding it."
-      status = styles.add_style(Sketchup.find_support_file("00Default Style.style", "Styles/Default Styles"), false)
-      tf_3d_shops_style = styles["[Default Style]"]
-      tf_3d_shops_style.name = "tf_3d_shops_style"
-      tf_3d_shops_style.description = "Auto-added by Timber Framing Extensions for Shop Drawings"
-    end
+    tf_3d_shops_style = shop_style(styles, "tf_3d_shops_style")
     styles.selected_style = tf_3d_shops_style
 
     tf_3d_shops_layer.visible = true
@@ -714,7 +710,7 @@ module CB_TF
 
     begin
       if (preview)
-        UI.messagebox("Preview of Shop Drawing.")
+        UI.messagebox("Preview of Shop Drawing: #{timber_name}")
       else
         shop_drawings_path = Sketchup.read_default("TF", "shop_drawings_path", "")
         if batch
@@ -809,8 +805,12 @@ module CB_TF
     if with_layout
       layout_message = <<~LAYOUT_MSG
       On the next screen, you will choose a Layout TEMPLATE file.
+
       The layout doc: "#{project_name}.layout" 
       will be created using that template.
+
+      If a layout doc with that name already 
+      exists, it will be OVERWRITTEN.
 
       This will take a while - go get coffee.
 
@@ -820,7 +820,6 @@ module CB_TF
       return unless result == IDYES
     end
 
-    Sketchup.status_text = "Selecting Timbers for Batch Shop Drawings"
     min_extra_timber_length = Sketchup.read_default("TF", "min_extra_timber_length", "24").to_i
     s = Sketchup.read_default("TF", "metric", 0).to_i
     if s == 1
@@ -833,37 +832,43 @@ module CB_TF
       else roundup = false
     end
 
-    if SKETCHUP_CONSOLE.visible?
-      leave_console_open = true
-    else
-      SKETCHUP_CONSOLE.show
-    end
-
     cl, scantlings, timbers = collect_timber_lists(min_extra_timber_length, metric, roundup)
 
+    @batch_timbers = []
+    @batch_timbers = timbers + scantlings
+    @batch_index = 0;
+    puts "#{@batch_timbers.count} batch timbers"
     layout_doc = nil
 
     if with_layout
+      lo_fname = File.join(shop_drawings_path, "#{project_name}.layout")
+      if File.exist?(lo_fname)
+        begin
+          File.delete(lo_fname) 
+        rescue Errno::ENOENT, Errno::EACCES => e
+          UI.messagebox("Error creating layout file #{lo_fname}.  Is it open in Layout?")
+          return
+        end
+      end
       layout_doc = open_or_create_layout_doc(project_name, shop_drawings_path, model.path)
       return unless layout_doc
     end
 
-    count = 0
-    timbers.each do |timber|
-      Sketchup.status_text = "Making shop drawing for #{timber.name}"
-      t = model.entities.grep(Sketchup::ComponentInstance).find {|ci| ci.persistent_id == timber.id}
-      make_shop_drawings(t, batch: true, add_to_layout: with_layout, layout_doc: layout_doc)
-      count += 1
-    end
-    scantlings.each do |timber|
-      Sketchup.status_text = "Making shop drawing for #{timber.name}"
-      t = model.entities.grep(Sketchup::ComponentInstance).find {|ci| ci.persistent_id == timber.id}
-      make_shop_drawings(t, batch: true, add_to_layout: with_layout, layout_doc: layout_doc)
-      count += 1
-    end
-    SKETCHUP_CONSOLE.hide unless leave_console_open
-    UI.messagebox("#{count} shop drawings created.")
+    batch_process(0, with_layout, layout_doc)
   end  # batch_make_shop_drawings 
+
+  def CB_TF.batch_process(i, with_layout, layout_doc)
+    if i >= @batch_timbers.count
+      UI.messagebox("#{@batch_timbers.count} shop drawings created.")
+      return
+    end
+    model = Sketchup.active_model
+    timber = @batch_timbers[i]
+    t = model.entities.grep(Sketchup::ComponentInstance).find {|ci| ci.persistent_id == timber.id}
+    make_shop_drawings(t, batch: true, add_to_layout: with_layout, layout_doc: layout_doc)
+    Sketchup.status_text = "Created shop drawing for #{timber.name}"
+    UI.start_timer(0) {batch_process(i+1, with_layout, layout_doc)}
+  end
 
   def CB_TF.is_2d?(dd)
     bounds = dd.bounds
