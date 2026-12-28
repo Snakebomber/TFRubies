@@ -19,6 +19,7 @@ require "CB_TimberFraming/layout.rb"
 require "CB_TimberFraming/peg_report.rb"
 require "CB_TimberFraming/configure.rb"
 require "CB_TimberFraming/houtstaat.rb"   # custom: Excel pivot timber list + per-file prices
+require "CB_TimberFraming/gebint.rb"      # custom: scene with dimensions to LayOut
 
 # All our stuff goes in this module to avoid namespace collisions with other plugins
 module CB_TF
@@ -1222,6 +1223,7 @@ unless file_loaded?("tf.rb")
   tf_menu.add_separator
   CB_TF::Houtstaat.add_menu_items(tf_menu)  # custom: timber list (Excel pivot)
   CB_TF::Prices.add_menu_items(tf_menu)     # custom: prices per file / defaults
+  CB_TF::Gebint.add_menu_items(tf_menu)     # custom: scene to LayOut
   tf_menu.add_separator
   tf_menu.add_item("Configure") {CB_TF.configure}
   tf_menu.add_item("About") {CB_TF.tf_version}
