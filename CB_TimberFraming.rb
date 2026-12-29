@@ -2,14 +2,13 @@
 require 'sketchup.rb'
 require 'extensions.rb'
 
-# Make `require "CB_TimberFraming/..."` work no matter where this plugin lives
-# (Plugins folder, or a development folder loaded by DevLoader).
-$LOAD_PATH.unshift(__dir__) unless $LOAD_PATH.include?(__dir__)
-
+# Files are found next to this one, so the plugin also works from a folder
+# outside Plugins (handy for development).
 unless file_loaded?(__FILE__)
   base_name = "CB_TimberFraming"
-  Sketchup.require File.join(__dir__, base_name, "version") # also finds encrypted (.rbe) files
-  tf_extensions = SketchupExtension.new "TF Extensions", File.join(__dir__, base_name, "tf")
+  tf_path = File.join(File.dirname(__FILE__), base_name)
+  Sketchup.require File.join(tf_path, "version") # without .rb: also finds encrypted (.rbe) files
+  tf_extensions = SketchupExtension.new "TF Extensions", File.join(tf_path, "tf")
   tf_extensions.version = CB_TF.const_get("#{base_name}_VERSION")
   tf_extensions.description = "Extensions for Timber Framers."
   tf_extensions.copyright = "Copyright (c) 2023, Clark Bremer"

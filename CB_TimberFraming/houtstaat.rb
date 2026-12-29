@@ -16,8 +16,8 @@
 # show in the user's Excel language (SUM / SOM). Which tags and cross-sections
 # get a row/column is fixed at export time.
 require 'sketchup.rb'
-Sketchup.require "CB_TimberFraming/xlsx_writer"
-Sketchup.require "CB_TimberFraming/prices"
+Sketchup.require File.join(File.dirname(__FILE__), "xlsx_writer")
+Sketchup.require File.join(File.dirname(__FILE__), "prices")
 
 module CB_TF
   module Houtstaat

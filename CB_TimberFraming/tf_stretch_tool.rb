@@ -27,7 +27,8 @@ module CB_TF
     end
 
     def getCursorID(filename, hotx, hoty)
-    	cursorPath = (p = File.join(__dir__, filename); File.exist?(p) ? p : nil)
+    	cursorPath = File.join(File.dirname(__FILE__), filename)
+    	cursorPath = nil unless File.exist?(cursorPath)
     	if cursorPath
     		id = UI.create_cursor(cursorPath, hotx, hoty)
     	else
