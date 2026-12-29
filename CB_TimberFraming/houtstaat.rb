@@ -16,8 +16,8 @@
 # show in the user's Excel language (SUM / SOM). Which tags and cross-sections
 # get a row/column is fixed at export time.
 require 'sketchup.rb'
-require 'CB_TimberFraming/xlsx_writer.rb'
-require 'CB_TimberFraming/prices.rb'
+Sketchup.require "CB_TimberFraming/xlsx_writer"
+Sketchup.require "CB_TimberFraming/prices"
 
 module CB_TF
   module Houtstaat
@@ -181,7 +181,7 @@ module CB_TF
         UI.openURL('file:///' + out_file.tr('\\', '/').gsub(' ', '%20'))
       end
     rescue Exception => e
-      puts "Houtstaat: #{e.class}: #{e.message}\n#{e.backtrace&.first(8)&.join("\n")}"
+      warn "TF Extensions: Houtstaat: #{e.class}: #{e.message}\n#{e.backtrace&.first(8)&.join("\n")}"
       UI.messagebox("#{t(:error)}\n#{e.message}")
     end
 

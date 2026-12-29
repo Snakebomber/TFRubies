@@ -408,8 +408,8 @@ module CB_TF
   #    if co.on_face?(face) and face.normal.parallel?(cv)
         begin
           status = joint.glued_to=face
-        rescue
-  #        UI.messagebox $!.message
+        rescue StandardError => e
+          warn "TF Extensions: could not glue #{joint.definition.name} to its timber: #{e.message}"
         end
         if (status)
   #        UI.messagebox status
@@ -428,7 +428,7 @@ module CB_TF
       return e.start if e.start.position == [0,0,0]
       return e.end if e.end.position == [0,0,0]
     end
-    puts "No vertex at origin"
+    CB_TF.debug("No vertex at origin")
     return nil
   end
 
